@@ -17,12 +17,13 @@ public class ThreadCommandWorker(
     private const string QueueName = "thread_commands";
     private const string RoutingKey = "thread.start";
     
-    public ILogger<ThreadCommandWorker> Logger { get; } = logger;
-    public string RabbitMqUrl { get; } = Environment.GetEnvironmentVariable("RABBITMQ_URL") 
-                                         ?? throw new Exception("RABBITMQ_URL is not set");
-    
-    public IConnection? Connection { get; private set; }
-    public IChannel? Channel { get; private set; }
+    private ILogger<ThreadCommandWorker> Logger { get; } = logger;
+
+    private string RabbitMqUrl { get; } = Environment.GetEnvironmentVariable("RABBITMQ_URL") 
+                                          ?? throw new Exception("RABBITMQ_URL is not set");
+
+    private IConnection? Connection { get; set; }
+    private IChannel? Channel { get; set; }
 
     public async Task StartAsync(CancellationToken stoppingToken)
     {
@@ -76,7 +77,9 @@ public class ThreadCommandWorker(
             Logger.LogInformation("Command {RoutingKey} for session {SessionId}, correlation {CorrelationId}",
                 envelope?.Meta.RoutingKey, envelope?.Meta.SessionId,  envelope?.Meta.CorrelationId);
             
-            await PublishThreadStartedEventAsync(envelope);
+            await PublishThreadStartedEventAsync(envelope!);
+            
+            await Channel!.BasicAckAsync(ea.DeliveryTag, false);
         }
         catch (Exception ex)
         {
@@ -104,10 +107,12 @@ public class ThreadCommandWorker(
         var json = JsonSerializer.Serialize(evt);
         var body = Encoding.UTF8.GetBytes(json);
 
-        var props = new BasicProperties();
-        props.ContentType = "application/json";
-        props.CorrelationId = cmdEnvelope.Meta.CorrelationId;
-        props.Persistent = true;
+        var props = new BasicProperties
+        {
+            ContentType = "application/json",
+            CorrelationId = cmdEnvelope.Meta.CorrelationId,
+            Persistent = true
+        };
 
         string routingKey = $"{cmdEnvelope.Meta.ReplyChannel}.thread.started";
 
@@ -117,6 +122,8 @@ public class ThreadCommandWorker(
                 mandatory: true,
                 basicProperties: props, 
                 body: body);
+        
+
         
         Logger.LogInformation("Published event to {RoutingKey}", routingKey);
     }

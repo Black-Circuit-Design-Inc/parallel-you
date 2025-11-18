@@ -1,86 +1,233 @@
-# Parallel You Architecture
+# Parallel You Architecture v1.0
 
-## Overview
+> _A simple, opinionated thought organizer_
 
-Parallel You is designed as a modular application with many reusable components. This application requires JSON document storage in
-MongoDB, as well as distributed message transport via RabbitMQ.
+## 1. Purpose & Philosophy
 
-While these are definitely fit-for-purpose application components, they are certainly not the only ones. The YAML backend that was used for
-prototyping is now gone, but it could easily be added here. A Kafka one is possible, though maybe not practical. :)
+Parallel You was developed primarily to help myself think. I took this need as an opportunity to share this architectural idea that has been coming together for quite some time. I hope this architecture can be of use to small organizations who want a huge technology and efficiency advantage against much larger competitors. It is also suitable for any other small organization looking to cut costs. And finally, as a template for larger scale deployments. Projects accumulate rapidly, and a dashboard to visualize time and effort helps immensely in planning. The secondary purpose is to demonstrate its architecture and offer examples on how to reuse it in other applications.
 
-The design was produced using some best practices, such as domain driven design. This will later lead to development of individual services
-which can be distributed in Kubernetes. The overall application design would probably best be described as an event-driven architecture, however. A pub-sub API via the central message broker will provide the event streams and responses. The central message broker can be as simple as an in-memory implementation, though RabbitMQ is also provided. The storage API is quite simple, but easily extended both in terms of functionality and storage backends. In-memory and MongoDB have been provided.
+### Message-shaped reality
 
-The overall vision for this project has expanded in scope quite a bit, but the [v1.3 Roadmap](ROADMAP.md) is likely a stable version which will then have further interfaces developed, such as a VS Code plugin and web app.
+Parallel You functions by exchanging `Messages` between components. Each component is updated of the requests and updates from interesting components. Messages are exchanged over a _Bus_, and an individual component can stay up-to-date with its peer components. Components do not require knowledge of each other, only that their messages conform to the specification, and that it has passed through the bus. More components can be added in a non-disruptive fashion by creating new services and commands and events, and simply attaching them. If there is a service that responds to a command, the bus will find it, and if the client is configured to send it and listen for response events, then the whole system remains agnostic of its individual components.
 
-## Application Components
+### Intentional minimalism
 
-### Storage Repository
+This architecture scales immensely. Experience will tell you that scaling an application becomes extremely difficult after a critical mass is reached if the architectural foundation is not solid. Refactoring and adding new features becomes increasingly difficult as developers get overwhelmed with maintenance tasks, and small bugfixes are difficult to make, and must go through a full process to be released.
 
-The Storage Repository is exposed in the form of a protocol, shown below:
+By reducing the number of components to maintain, the system can be maintained by as few as 1 or 2 people, and rapidly improved. Reduced maintenance requirements and well-structured and readable code allow software to last decades instead of just a few years. In a world with emerging AI, long-lived systems with extensive domain-specific memories and years of machine learning will be one of the biggest payoffs of building systems meant to last, not be recycled.
 
-```python
-class Repo(Protocol):
-    def list(self, FilterSpec) -> list[Thread]: ...
-    def upsert(self, Thread) -> str: ...
-    def get(self, str) -> Thread | None: ...
-    def delete(self, str) -> bool: ...
-    def clear(self, str) -> None: ...
-```
+### Self-assembling interfaces
 
-While this definition includes the `Thread` class that is specific to the Parallel You application, this interface can easily be extracted for use in other applications. A simple helper in `make_repo()` has been provided to determine backend and credentials from the user environment.  For MongoDB, the environment variable `MONGO_URI` should be set to the full `mongodb://` URL, including credentials; and the environment variable `PARALLEL_YOU_REPO` should be set to `mongo`. An in-memory implementation (`MemoryRepo`) has been provided, and is used by default, and the MongoDB implmentation is returned by `make_repo()` when the environment is set as described previously.
+Redundancy is one of the more common culprits when bugs and incoherence creep in. If each component must maintain its own interface and data contracts, the chance for mismatch and unintentional consequences is high. Therefore, there is a single source of truth for the API - the bus. A simple Python FastAPI application will discover the intended web API by introspecting the RabbitMQ exchange for the application. By finding queue bindings, routing keys can be discovered, and an API built from the routing keys. Additionally, the minimal FastAPI application is much easier and less frequently maintained than a verbose API specification. If the bus is the contract, then the API is always in sync with the domain.
 
-### Domain Model
+### Commands in, Events out
 
-The fundamental unit of this application is a `Thread`. This terminology has been chosen to align with the idea of multi-threading as an analogy for managing multiple tasks and projects. While it's been developed to also align with Agile software practices, it was also intended for simpler stand-alone tasks as well.
+Clients attach to the web broker with a unique session ID. The web broker is connected to the **commands** queue. Upon receiving a message from a connected client, the web broker will transport the raw JSON to the command queue after verifying the message envelope. The web broker is also connected to the **events** queue, as a consumer. When a command handler processes the command, it will emit _Events_ in response. For example, the command `thread.list` might be sent with any necessary parameters, and the **ThreadService** would process the command, and emit a `threads.listed` event in response. The web broker would then look at the event envelope and push the event back to the connected client via WebSockets.
 
-`Thread`, from the Agile perspective, is implemented as two subclasses: `Saga`, and `Story`. These are as you would expect, `Saga` being the parent of the hierarchy, and `Story` being the task-level specification. We will add `Task` as both a top-level and saga-level `Thread` type. Task management will be organized as `Sprints` as per Agile methodology, and features added to sprint management as the application develops.
+### No duplicated schemas
 
-#### Terminology
+Another way to reduce redundancy is to keep a single source of truth for domain and interface contracts. In Parallel You, the single source of truth is the domain model. The messages contained within the domain model will be mapped back to the message bus topics, and then the FastAPI application will introspect the message bus to infer the web API.
 
-In keeping with the multi-threading analogy, Parallel You uses these terms:
+### System-as-nervous-system
 
-* **Thread** - the basic unit of thought. Records timestamps, completed and in-progress tasks, _quantum_, and _energy band_. _Threads_ are divided into _Sagas_, the top-level of a long-running thought, and _Stories_, individual work packets.
+The system can be visualized as a nervous system. Key nodes (microservice entrypoints, client web broker) have trees of nodes behind them, and small packets pass between nodes to exchange information and commands. The human nervous system functions in very much the same way - a nervous impulse (tiny molecules) travels from the central nervous system (service endpoint) to the appropriate organ (microservice), which will emit hormones (events) or additional impulses (fan-out) as a result. The human nervous system works because small, simple signals move between loosely coupled structures. Parallel You mirrors this: tiny messages flow between independent services, and the system coordinates itself.
 
-* **Quantum** - development endurance requires avoiding overwork. _Threads_ are given _quantums_, a dedicated session length tuned to your realistic single-session output. There are many signs that a session has gone too long, usually in the form of high levels of stress, or grinding during troubleshooting. It is important to step away when these symptoms start becoming unmanageable. The _quantum_ is used to drive timers while you work. _Quantum_ should be tuned by ramping up slowly, and considering the _energy band_ of the task.
+## 2. System Topology
 
-* **Energy Band** - A bit of a fuzzier "planning poker" categorization, but enough to separate difficult tasks from easy ones at a glance. A short change of pace and scenery can contribute to endurance. The terms `Deep`, `Moderate`, and `Light` are used, but easily customized.
+The entire stack is presented here, and the rationale for the specific technology chosen presented. It may well be that there are use cases in which other technologies are more appropriate to the problem at hand, which is why the system has been designed to be easily extended in both the Repo and Bus components.
 
-* **Story State** - A reasonable set of states in which a story can exist. `Ready` stories are available to be started which will begin a timer and provide notification when the timer is complete. `Running` stories are currently in progress, and will notify when timer has expired. `Parked` stories are placeholders for later development. `Blocked` stories, annotated in the sprint management, represent dependencies and other roadblocks. Completed stories will be put in the `Done` state, and then they can be archived to drop them from the default view. Commands to view the archive are provided.
+### API Layer (FastAPI)
 
-### Message Bus
+FastAPI is a very simple approach to Web APIs. Python is plenty capable of supporting a thin proxy to a message queue and dispatching events. And, of course, it can do any other Pythonic things. However, the idea is that the API should not do any heavy lifting, merely orchestration and brokering. The FastAPI application provided introspects the current state of the application's Bus exchange to infer the required Web API - it will always be in sync with the backend.
 
-The Message Bus is the internal communication fabric of Parallel You. All domain events, commands, and cross-component notifications flow through it. It decouples producers of events from consumers, allowing the UI, domain services, and storage layers to evolve independently.
+### Domain Services (C# v9 microservices)
 
-The Message Bus has been implemented in two different ways in this release: In-Memory transport, and RabbitMQ transport. The default broker is the in-memory transport, where all application components run in the same process. A RabbitMQ transport has also been provided to allow for distribution and horizontal scaling of application components. In general, the In-Memory transport is appropriate for rapid development and testing without the need for local RabbitMQ maintenance, while the RabbitMQ transport is a production-grade transport appropriate for scaling the application and its component services.
+Experimentation with Python led me to conclude that its async model struggled under sustained high-concurrency RabbitMQ workloads. C#'s true async runtime fit the continuous message-consumption pattern better.
 
-Events and notifications are co-ordinated by topics. We use a standard topic naming scheme, a hierarchical namespace concept that is used in most programming languages today. For example, the topics `saga.created` and `app.request_refresh` would exist for components to publish to. In the example topics we have here, the application flow might go like:
+### Repository Layer (Mongo or Memory)
 
-1. UI submits `SagaCreated` event via message bus that is received by the parent application.
-   ```python
-   await broker.emit("saga.created", {...}) # entire JSON object representation of Saga object follows
-   ```
-2. Parent application, subscribed to `SagaCreated` event submits now-validated request to storage layer
-   ```python
-   def handle_saga_events(self, ev: MessageBase):
-       if isinstance(ev, SagaCreated):
-           # handle Saga creation
-       elif isinstance(ev, SagaUpdated):
-           # ...
+During early development, the in-memory repository was very useful for rapid iteration. Of course, the point of Parallel You is persistence, so I decided that a document database most closely matched the data structures I was intending to persist. Indeed, these documents were already in JSON after being serialized to the bus, so persisting JSON to MongoDB was a natural conclusion. Again, not the only one, but a very good choice.
 
-   # ...
-   await broker.subscribe("saga.*", handle_saga_events)
-   ```
-3. Upon confirmation of repo update, publish `RequestRefresh` event back to entire UI layer (e.g., multiple clients and interfaces)
+### UI Layer (Blazor WASM)
 
-Understanding this part of the architecture is critical to designing horizontally scalable (and hence fault-tolerant) services, and applications that can be built in a modular fashion. Let's look at a specific example from the Parallel You application to see the message flow and application response:
+A surprising dark-horse tech from Microsoft, but Blazor is really the only framework that realistically allows for true async in a browser sandbox. It still has to pipeline WASM primitives to a single-threaded backend, but at least the browser will give you async. React and similar frameworks fight the browser's single-threaded model; Blazor aligns with it.
 
-As an example, the `InlineInput` widget sends a `SagaCreated` event once the user input has been validated and the repository confirms the insert. The message flow follows this pattern:
+### Event Stream (WebSocket-based session pumps)
 
-1. `InlineInput` widget receives input submission
-2. Widget runs validator method if provided, and proceeds if validation is successful. Otherwise, indicate error to user.
-3. Widget constructs the object to be updated using the model factory and the provided input
-4. Widget receives confirmation of successful repo update, or sends error back to user
-5. Widget constructs object of message class type using the model object parameter in the message class initializer, and then posts it to the message bus
+We are obviously not going to connect directly from the UI layer to the message queue, so there needs to be a mechanism by which the web broker can emit events back to the client. WebSockets is perfect for this. It can also be secured with SSL later.
 
-Any part of the application can subscribe to `saga.created` and update itself in real time. With RabbitMQ, the same pattern works across processes, machines, and interfaces.
+## 3. Envelope Protocol
+
+### Envelope shape
+
+### Meta block
+
+### Body block
+
+### Session targeting
+
+### Correlation IDs
+
+### Reply channels
+
+## 4. Command/Event Model
+
+### Message → Command → Event hierarchy
+
+### Routing keys
+
+### Semantic responsibilities
+
+### Idempotence expectations
+
+### Serialization strategy
+
+## 5. Dynamic API Generation
+
+### No controllers?
+
+### No explicit endpoints?
+
+### RabbitMQ API introspection drives # Black Circuit Design, Inc.
+**Architectural consulting, systems design, and applied engineering**
+
+I’m **Brian Richardson**, operating under **Black Circuit Design, Inc.** — a small, highly technical consultancy focused on clear, scalable architecture and well-designed systems.
+
+---
+
+## What I do
+
+**Enterprise & Solution Architecture**  
+End-to-end system design, modernization, and architecture documents that developers can actually follow.
+
+**Infrastructure Engineering**  
+Kubernetes, Linux, automation, security patterns, cloud integration, and building environments that small teams can maintain.
+
+**Software & Systems Modelling**  
+Domain-driven design, event/message-driven architecture, and high-coherence modular systems.
+
+**Technical Writing & Concept Design**  
+Clear, structured documentation, architectural roadmaps, and narrative/technical integration when needed.
+
+---
+
+## Current Work
+
+Most of my active engineering lives in:
+
+- **Aetheric Forge** – private infrastructure stack (automation, K8s, self-hosted services)  
+- **Parallel You** – architecture-driven personal OS / productivity platform  
+- **Baator World** – simulation engine + technical storytelling framework
+
+While these are personal projects, they demonstrate the technical approach Black Circuit brings into commercial work:  
+**clarity, reproducibility, reduced complexity, and systems that scale without chaos.**
+
+---
+
+## How I work
+
+- Languages & tools: `Python · Kubernetes · Linux · Ansible · Docker · Git · YAML`  
+- Design principles: clear boundaries, intentional abstractions, message-focused communication, small-team maintainability  
+- Values: honesty, precision, low-drama engineering
+
+---
+
+## Contact
+
+If your organization needs architecture, infrastructure guidance, or bespoke systems design:  
+📧 **brian@aethericforge.ca**
+
+Org GitHub (Black Circuit): *coming soon*
+route creation
+
+### Path construction via routing keys
+
+### JSON Passthrough
+
+### Contract consolidation
+
+## 6. The Service Pattern
+
+### Command handlers discovered by reflection
+
+### Self-registration via RoutingKey
+
+### Dispatch model
+
+### Worker minimalism
+
+### Event publication
+
+## 7. Repository Abstraction
+
+### Still Repos?
+
+### But simple Repos
+
+### Persistence doesn't modify domain design
+
+### Identical public contracts
+
+## 8. UI Event Loop
+
+### Session-based consumer binding
+
+### Session-scoped event delivery
+
+### Live-updating UI via WebSockets
+
+### No polling
+
+### Projection logic in UI only
+
+### Backend never needs UI awareness
+
+## 9. Operational Notes
+
+### Scaling horizontally
+
+### Compensating behaviors
+
+### Contention & concurrency
+
+### Observability (events > logs)
+
+### Error shaping
+
+### Retry behavior
+
+## 10. Extending the System
+
+### Adding a command type
+
+### Adding a handler
+
+### Adding event emission
+
+### API and UI auto-update
+
+### The system _breathes_ around new capabilities
+
+## 11. Security
+
+### RabbitMQ policies
+
+### Session event scoping
+
+### Envelope sanitization
+
+### Event-only data leaving domain services
+
+### Zero trust between layers except message contracts
+
+## 12. Credit & Licensing
+
+### AGL Principles
+
+### Required attribution
+
+### Influence notes
+
+### Canonical patterns
+
+### How to reuse responsibly
